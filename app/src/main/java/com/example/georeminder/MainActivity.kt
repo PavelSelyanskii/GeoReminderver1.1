@@ -1,5 +1,6 @@
 package com.example.georeminder
 
+import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -16,7 +17,6 @@ import com.example.georeminder.adapters.ReminderAdapter
 import com.example.georeminder.database.ReminderDatabaseHelper
 import com.example.georeminder.services.LocationService
 import com.example.georeminder.utils.NotificationHelper
-import com.example.georeminder.utils.PermissionHelper
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.android.material.navigation.NavigationView
 import org.osmdroid.config.Configuration
@@ -119,8 +119,8 @@ class MainActivity : AppCompatActivity() {
             mapView.setMultiTouchControls(true)
             mapView.controller.setZoom(15.0)
 
-            // Добавляем слой с текущим местоположением
-            if (PermissionHelper.isLocationPermissionGranted(this)) {
+            // Добавляем слой с текущим местоположением (если есть разрешение)
+            if (checkLocationPermission()) {
                 myLocationOverlay = MyLocationNewOverlay(GpsMyLocationProvider(this), mapView)
                 myLocationOverlay.enableMyLocation()
                 myLocationOverlay.enableFollowLocation()
@@ -129,12 +129,57 @@ class MainActivity : AppCompatActivity() {
 
             mapContainer.addView(mapView)
 
-            // Загружаем маркеры
+            // Загружаем маркеры напоминаний
             loadRemindersOnMap()
 
         } catch (e: Exception) {
             e.printStackTrace()
             Toast.makeText(this, "Ошибка загрузки карты: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun loadRemindersOnMap() {
+        try {
+            if (!::mapView.isInitialized) return
+
+            // Удаляем старые маркеры, но сохраняем слой местоположения
+            val overlaysToRemove = mapView.overlays.filter { it !is MyLocationNewOverlay }
+            mapView.overlays.removeAll(overlaysToRemove)
+
+            val reminders = databaseHelper.getAllReminders()
+
+            if (reminders.isEmpty()) {
+                return
+            }
+
+            for (reminder in reminders) {
+                val marker = Marker(mapView)
+                marker.position = GeoPoint(reminder.latitude, reminder.longitude)
+                marker.title = reminder.title
+                marker.snippet = "${reminder.description}\nРадиус: ${reminder.radius}м"
+                marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+
+                val iconRes = if (reminder.isActive) {
+                    android.R.drawable.ic_dialog_info
+                } else {
+                    android.R.drawable.ic_menu_recent_history
+                }
+                marker.icon = ContextCompat.getDrawable(this, iconRes)
+
+                marker.setOnMarkerClickListener { _, _ ->
+                    Toast.makeText(this,
+                        "📌 ${reminder.title}\n${reminder.description}\nРадиус: ${reminder.radius}м",
+                        Toast.LENGTH_LONG).show()
+                    true
+                }
+
+                mapView.overlays.add(marker)
+            }
+
+            mapView.invalidate()
+
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
     }
 
@@ -153,7 +198,7 @@ class MainActivity : AppCompatActivity() {
                 databaseHelper.deleteReminder(reminder.id)
                 loadRemindersOnMap()
                 updateRecyclerView()
-                Toast.makeText(this, "Напоминание удалено", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "🗑️ Напоминание удалено", Toast.LENGTH_SHORT).show()
             }
         )
 
@@ -169,51 +214,13 @@ class MainActivity : AppCompatActivity() {
         reminderAdapter.updateReminders(reminders)
     }
 
-    private fun loadRemindersOnMap() {
-        try {
-            if (!::mapView.isInitialized) return
-
-            // Удаляем старые маркеры (кроме слоя местоположения)
-            mapView.overlays.removeAll { it !is MyLocationNewOverlay }
-
-            val reminders = databaseHelper.getAllReminders()
-
-            for (reminder in reminders) {
-                val marker = Marker(mapView)
-                marker.position = GeoPoint(reminder.latitude, reminder.longitude)
-                marker.title = reminder.title
-                marker.snippet = reminder.description
-                marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-
-                val icon = if (reminder.isActive) {
-                    ContextCompat.getDrawable(this, android.R.drawable.ic_dialog_info)
-                } else {
-                    ContextCompat.getDrawable(this, android.R.drawable.ic_menu_recent_history)
-                }
-                marker.icon = icon
-
-                // Обработчик нажатия на маркер
-                marker.setOnMarkerClickListener { _, _ ->
-                    Toast.makeText(this, "${reminder.title}: ${reminder.description}", Toast.LENGTH_LONG).show()
-                    true
-                }
-
-                mapView.overlays.add(marker)
-            }
-
-            mapView.invalidate()
-
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
     private fun showMapView() {
         val mapContainer = findViewById<FrameLayout>(R.id.mapContainer)
         mapContainer.visibility = android.view.View.VISIBLE
         remindersRecyclerView.visibility = android.view.View.GONE
         fabLocation.show()
         supportActionBar?.title = "Карта"
+        loadRemindersOnMap()
     }
 
     private fun showListView() {
@@ -235,27 +242,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkPermissions() {
-        if (!PermissionHelper.hasPermissions(this)) {
-            PermissionHelper.requestPermissions(this, PERMISSION_REQUEST_CODE)
-        } else {
-            // Разрешения уже есть
-            startLocationService()
-            NotificationHelper.createNotificationChannel(this)
+        val permissionsNeeded = mutableListOf<String>()
 
-            // Обновляем карту с местоположением
-            if (::mapView.isInitialized && PermissionHelper.isLocationPermissionGranted(this)) {
-                myLocationOverlay = MyLocationNewOverlay(GpsMyLocationProvider(this), mapView)
-                myLocationOverlay.enableMyLocation()
-                myLocationOverlay.enableFollowLocation()
-                mapView.overlays.add(myLocationOverlay)
-                mapView.invalidate()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED) {
+            permissionsNeeded.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            permissionsNeeded.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+                permissionsNeeded.add(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+
+        if (permissionsNeeded.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, permissionsNeeded.toTypedArray(), PERMISSION_REQUEST_CODE)
+        } else {
+            allPermissionsGranted()
+        }
+    }
+
+    private fun allPermissionsGranted() {
+        startLocationService()
+        NotificationHelper.createNotificationChannel(this)
+        if (::mapView.isInitialized && checkLocationPermission()) {
+            myLocationOverlay = MyLocationNewOverlay(GpsMyLocationProvider(this), mapView)
+            myLocationOverlay.enableMyLocation()
+            myLocationOverlay.enableFollowLocation()
+            mapView.overlays.add(myLocationOverlay)
+            mapView.invalidate()
+        }
+    }
+
+    // ИСПРАВЛЕННАЯ ФУНКЦИЯ - теперь правильно возвращает Boolean
+    private fun checkLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun startLocationService() {
         try {
-            if (PermissionHelper.isLocationPermissionGranted(this)) {
+            if (checkLocationPermission()) {
                 val intent = Intent(this, LocationService::class.java)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(intent)
@@ -268,13 +296,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun centerOnMyLocation() {
+    private fun centerOnMyLocation() {
         try {
             if (::myLocationOverlay.isInitialized) {
                 val lastFix = myLocationOverlay.lastFix
                 if (lastFix != null) {
                     mapView.controller.animateTo(GeoPoint(lastFix.latitude, lastFix.longitude))
-                    Toast.makeText(this, "Перемещаю на ваше местоположение", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "📍 Перемещаю на ваше местоположение", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(this, "Местоположение не определено. Включите GPS", Toast.LENGTH_SHORT).show()
                 }
@@ -296,14 +324,10 @@ class MainActivity : AppCompatActivity() {
 
         if (requestCode == PERMISSION_REQUEST_CODE) {
             if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
-                Toast.makeText(this, "Разрешения получены", Toast.LENGTH_SHORT).show()
-                startLocationService()
-                NotificationHelper.createNotificationChannel(this)
-
-                // Обновляем карту
-                setupMap()
+                Toast.makeText(this, "✅ Все разрешения получены", Toast.LENGTH_SHORT).show()
+                allPermissionsGranted()
             } else {
-                Toast.makeText(this, "Для работы приложения нужны разрешения", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "⚠️ Для работы приложения нужны разрешения", Toast.LENGTH_LONG).show()
             }
         }
     }
