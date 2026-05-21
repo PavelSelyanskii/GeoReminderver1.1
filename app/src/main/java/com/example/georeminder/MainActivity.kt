@@ -3,11 +3,13 @@ package com.example.georeminder
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.drawerlayout.widget.DrawerLayout
@@ -24,6 +26,7 @@ import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider
 import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
 
@@ -44,9 +47,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        applySavedTheme()
         super.onCreate(savedInstanceState)
 
-        // Настройка OSMDroid
         Configuration.getInstance().load(applicationContext, getSharedPreferences("osmdroid", MODE_PRIVATE))
 
         setContentView(R.layout.activity_main)
@@ -58,9 +61,18 @@ class MainActivity : AppCompatActivity() {
         setupNavigationDrawer()
         setupRecyclerView()
         setupMap()
-
-        // Проверяем разрешения
         checkPermissions()
+    }
+
+    private fun applySavedTheme() {
+        val sharedPreferences = getSharedPreferences(SettingsActivity.PREF_NAME, MODE_PRIVATE)
+        val isDarkMode = sharedPreferences.getBoolean(SettingsActivity.KEY_DARK_THEME, false)
+
+        if (isDarkMode) {
+            AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
+        } else {
+            AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
+        }
     }
 
     private fun initViews() {
@@ -91,17 +103,11 @@ class MainActivity : AppCompatActivity() {
     private fun setupNavigationDrawer() {
         navigationView.setNavigationItemSelectedListener { menuItem ->
             when (menuItem.itemId) {
-                R.id.nav_map -> {
-                    showMapView()
-                }
-                R.id.nav_list -> {
-                    showListView()
-                }
-                R.id.nav_active -> {
-                    showActiveReminders()
-                }
+                R.id.nav_map -> showMapView()
+                R.id.nav_list -> showListView()
+                R.id.nav_active -> showActiveReminders()
                 R.id.nav_settings -> {
-                    Toast.makeText(this, "Настройки (в разработке)", Toast.LENGTH_SHORT).show()
+                    startActivity(Intent(this, SettingsActivity::class.java))
                 }
             }
             drawerLayout.close()
@@ -119,7 +125,6 @@ class MainActivity : AppCompatActivity() {
             mapView.setMultiTouchControls(true)
             mapView.controller.setZoom(15.0)
 
-            // Добавляем слой с текущим местоположением (если есть разрешение)
             if (checkLocationPermission()) {
                 myLocationOverlay = MyLocationNewOverlay(GpsMyLocationProvider(this), mapView)
                 myLocationOverlay.enableMyLocation()
@@ -128,8 +133,6 @@ class MainActivity : AppCompatActivity() {
             }
 
             mapContainer.addView(mapView)
-
-            // Загружаем маркеры напоминаний
             loadRemindersOnMap()
 
         } catch (e: Exception) {
@@ -142,17 +145,13 @@ class MainActivity : AppCompatActivity() {
         try {
             if (!::mapView.isInitialized) return
 
-            // Удаляем старые маркеры, но сохраняем слой местоположения
             val overlaysToRemove = mapView.overlays.filter { it !is MyLocationNewOverlay }
             mapView.overlays.removeAll(overlaysToRemove)
 
             val reminders = databaseHelper.getAllReminders()
 
-            if (reminders.isEmpty()) {
-                return
-            }
-
             for (reminder in reminders) {
+                // Маркер
                 val marker = Marker(mapView)
                 marker.position = GeoPoint(reminder.latitude, reminder.longitude)
                 marker.title = reminder.title
@@ -174,6 +173,27 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 mapView.overlays.add(marker)
+
+                // Круг радиуса
+                val circlePoints = ArrayList<GeoPoint>()
+                val radiusInMeters = reminder.radius.toDouble()
+
+                for (angle in 0..360 step 10) {
+                    val deltaLat = radiusInMeters / 111320.0
+                    val deltaLon = radiusInMeters / (111320.0 * Math.cos(Math.toRadians(reminder.latitude)))
+                    val angleRad = Math.toRadians(angle.toDouble())
+                    val lat = reminder.latitude + deltaLat * Math.sin(angleRad)
+                    val lon = reminder.longitude + deltaLon * Math.cos(angleRad)
+                    circlePoints.add(GeoPoint(lat, lon))
+                }
+
+                val circle = Polygon()
+                circle.points = circlePoints
+                circle.fillColor = Color.argb(40, 66, 133, 244)
+                circle.strokeColor = Color.argb(200, 66, 133, 244)
+                circle.strokeWidth = 2f
+
+                mapView.overlays.add(circle)
             }
 
             mapView.invalidate()
@@ -199,7 +219,8 @@ class MainActivity : AppCompatActivity() {
                 loadRemindersOnMap()
                 updateRecyclerView()
                 Toast.makeText(this, "🗑️ Напоминание удалено", Toast.LENGTH_SHORT).show()
-            }
+            },
+            context = this
         )
 
         remindersRecyclerView.adapter = reminderAdapter
@@ -212,6 +233,7 @@ class MainActivity : AppCompatActivity() {
             else -> databaseHelper.getAllReminders()
         }
         reminderAdapter.updateReminders(reminders)
+        reminderAdapter.notifyDataSetChanged()
     }
 
     private fun showMapView() {
@@ -276,7 +298,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ИСПРАВЛЕННАЯ ФУНКЦИЯ - теперь правильно возвращает Boolean
     private fun checkLocationPermission(): Boolean {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     }
@@ -339,6 +360,7 @@ class MainActivity : AppCompatActivity() {
             loadRemindersOnMap()
         }
         updateRecyclerView()
+        reminderAdapter.notifyDataSetChanged()
     }
 
     override fun onPause() {
